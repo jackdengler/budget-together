@@ -61,9 +61,10 @@ everywhere, instead of repeating `amount < 0` checks.
 - [x] Web and mobile show the same totals for the same month
 - [x] Shared refund case: a $100 shared charge + $20 shared refund at 50/50 → $40 owed,
       not $50; check a fixed-dollar-split category doesn't misbehave
-- [ ] Refund in a month with no matching charge: math nets correctly and the category bar is
-      hidden, **but** if a person's whole-month spending goes negative, web's `fc` drops
-      the sign (shows $20 instead of −$20). Open, see Review
+- [x] Refund in a month with no matching charge: a person's spending floors at $0 and the
+      leftover refund counts as their income (same as a net gambling win). Combined = sum
+      of both people. Applied to overview cards (desktop + phone layout), spending
+      history, month bar, and mobile `compute()`
 
 ## Decisions (user approved recommendations)
 1. "Other" credits stay income.
@@ -89,4 +90,12 @@ Extra fixes found during verification:
 - `getCatSplitAmts` dollar mode gave p1 the whole credit on a negative month total; now
   falls back to 50/50 (matches `settleFracByMoCat`).
 
-Open: a person-month whose refunds exceed all their charges shows unsigned spending.
+Refund overflow (follow-up, user approved): a person whose refunds exceed everything they
+spent in the range shows $0 spending and the leftover as income; Combined is the sum of
+both people so the cards always add up.
+
+| Check | Result |
+|---|---|
+| Dec: p1 $30 charge, $50 refund | p1 spend $0, income $20; web, phone layout, mobile, month bar agree |
+| Sep: p1 $50 refund only, p2 $100 charge | p1 $0 / +$50 income; p2 $100; Combined $100 / +$50; History $100 |
+| Oct–Dec before vs. after overflow change | identical (only the overflow case moves) |

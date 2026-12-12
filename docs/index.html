@@ -1479,8 +1479,8 @@ function renderSpendingHistory() {
     const p1solo = exp.filter(t => t.person==='p1' && !t.shared).reduce((s,t) => s+t.amount, 0);
     const p2solo = exp.filter(t => t.person==='p2' && !t.shared).reduce((s,t) => s+t.amount, 0);
     const { p1Share: p1shared, p2Share: p2shared } = sumSplitShares(exp.filter(t => t.shared));
-    const p1total = p1solo + p1shared;
-    const p2total = p2solo + p2shared;
+    const p1total = Math.max(p1solo + p1shared, 0); // refunds net in, but never below zero
+    const p2total = Math.max(p2solo + p2shared, 0);
     const total = p1total + p2total;
     return { mo, total, p1total, p2total };
   });
@@ -1555,6 +1555,15 @@ function renderOverview() {
   // Fold wins into income, losses into solo (variable) spending.
   p1inc += gWinP1;  p2inc += gWinP2;  totalInc += gWin;
   p1sp  += gLossP1; p2sp  += gLossP2; total    += gLoss;
+  // ── Refund overflow ──────────────────────────────────────────────────────
+  // Refunds net against spending, but a person's spending never goes below zero:
+  // if their refunds exceed everything they spent in the range, the leftover
+  // counts as income (like a net gambling win) and lands in the variable bucket.
+  // Combined = sum of the two people, so the cards always add up.
+  const rOverP1 = Math.max(-(p1sp + sharedP1), 0), rOverP2 = Math.max(-(p2sp + sharedP2), 0), rOverAll = rOverP1 + rOverP2;
+  p1sp += rOverP1; p1inc += rOverP1;
+  p2sp += rOverP2; p2inc += rOverP2;
+  total += rOverAll; totalInc += rOverAll;
   // Retirement breakdown (income category only)
   const incTxns = visInc.filter(t => t.category === 'income');
   const retTot  = incTxns.filter(t => getIncomeType(t.id,t.description)==='retirement').reduce((s,t)=>s+Math.abs(t.amount),0);
@@ -1849,12 +1858,12 @@ function renderOverview() {
     for (const t of exp) allByType[catType(t.category)] += t.amount;
     // Gambling losses are folded into income/spending totals as variable spend,
     // so add them to the variable bucket too — keeps the breakdown reconciling.
-    allByType.variable += gLoss;
+    allByType.variable += gLoss + rOverAll;
     const fixedTotal = scaleNum(allByType.fixed);
     const varTotal = scaleNum(allByType.variable);
     const annualTotal = scaleNum(allByType.annual);
     const p1Solo = soloByType('p1'), p2Solo = soloByType('p2');
-    p1Solo.variable += gLossP1; p2Solo.variable += gLossP2;
+    p1Solo.variable += gLossP1 + rOverP1; p2Solo.variable += gLossP2 + rOverP2;
     const { p1: sharedP1ByType, p2: sharedP2ByType } = sharedShareByType();
     const p1Fixed = scaleNum(p1Solo.fixed + sharedP1ByType.fixed);
     const p1Var = scaleNum(p1Solo.variable + sharedP1ByType.variable);
@@ -2064,12 +2073,12 @@ ${dots}`;
   const dAllByType = { fixed: 0, variable: 0, annual: 0 };
   for (const t of exp) dAllByType[catType(t.category)] += t.amount;
   // Gambling losses fold into spending as variable — mirror that in the buckets.
-  dAllByType.variable += gLoss;
+  dAllByType.variable += gLoss + rOverAll;
   const dFixedTotal = scaleNum(dAllByType.fixed);
   const dVarTotal = scaleNum(dAllByType.variable);
   const dAnnualTotal = scaleNum(dAllByType.annual);
   const dP1Solo = dSoloByType('p1'), dP2Solo = dSoloByType('p2');
-  dP1Solo.variable += gLossP1; dP2Solo.variable += gLossP2;
+  dP1Solo.variable += gLossP1 + rOverP1; dP2Solo.variable += gLossP2 + rOverP2;
   const dP1Fixed = scaleNum(dP1Solo.fixed + dSharedP1.fixed);
   const dP1Var = scaleNum(dP1Solo.variable + dSharedP1.variable);
   const dP1Annual = scaleNum(dP1Solo.annual + dSharedP1.annual);
@@ -2130,7 +2139,7 @@ ${dots}`;
     </div>`;
   }
 
-  const rc1 = ringCard('Combined', 'var(--primary)', scaleNum(totalInc), scaleNum(p1sp+p2sp+shared), false, scaleNum(retTot), scaleNum(famTot), dFixedTotal, dVarTotal, dAnnualTotal);
+  const rc1 = ringCard('Combined', 'var(--primary)', scaleNum(totalInc), scaleNum(total), false, scaleNum(retTot), scaleNum(famTot), dFixedTotal, dVarTotal, dAnnualTotal);
   const rc2 = ringCard(esc(S.settings.person1), 'var(--p1)', scaleNum(p1inc), scaleNum(p1sp+sharedP1), p1Locked, scaleNum(p1ret), scaleNum(p1fam), dP1Fixed, dP1Var, dP1Annual);
   const rc3 = ringCard(esc(S.settings.person2), 'var(--p2)', scaleNum(p2inc), scaleNum(p2sp+sharedP2), p2Locked, scaleNum(p2ret), scaleNum(p2fam), dP2Fixed, dP2Var, dP2Annual);
 
@@ -2188,8 +2197,14 @@ function renderTxns() {
 
   // ── Month summary: income, spending, net ──────────────────
   const allMoTxns = moTxns(S.currentMonth).filter(t => isVisible(t) && !t.excluded && !getCat(t.category).ignored);
-  const moIncome = allMoTxns.filter(isIncomeCredit).reduce((s,t) => s + Math.abs(t.amount), 0);
-  const moSpend = allMoTxns.filter(isSpend).reduce((s,t) => s + t.amount, 0);
+  // Refunds net against spending; a person whose refunds exceed their spending
+  // gets the leftover as income (same rule as the overview cards).
+  const moSpendTxns = allMoTxns.filter(isSpend);
+  const moShares = sumSplitShares(moSpendTxns.filter(t => t.shared));
+  const moSolo = p => moSpendTxns.filter(t => !t.shared && t.person === p).reduce((s,t) => s + t.amount, 0);
+  const moOverflow = Math.max(-(moSolo('p1') + moShares.p1Share), 0) + Math.max(-(moSolo('p2') + moShares.p2Share), 0);
+  const moSpend = moSpendTxns.reduce((s,t) => s + t.amount, 0) + moOverflow;
+  const moIncome = allMoTxns.filter(isIncomeCredit).reduce((s,t) => s + Math.abs(t.amount), 0) + moOverflow;
   const moNet = moIncome - moSpend;
   const summaryBar = `<div style="display:flex;gap:16px;align-items:center;padding:12px 16px;background:var(--surface);border:1px solid var(--surface-border);border-radius:var(--radius);margin-bottom:12px;flex-wrap:wrap">
     <div style="display:flex;align-items:baseline;gap:6px"><span style="font-size:.75rem;font-weight:600;color:var(--text-3);text-transform:uppercase;letter-spacing:.04em">Income</span><span style="font-size:1.1rem;font-weight:800;color:var(--green)">${fc(moIncome)}</span></div>

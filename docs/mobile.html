@@ -1189,8 +1189,8 @@ function compute(who, months){
     return net;
   }
 
-  if (who !== 'all') {
-    // For person-specific, include solo + their share of shared
+  // One person's totals (unscaled): solo + their share of shared.
+  function personRaw(who) {
     var personInc = inc.filter(function(t){ return t.person===who; });
 
     var spend = 0, fixed = 0, annual = 0;
@@ -1225,8 +1225,12 @@ function compute(who, months){
     var gNet = gamblingNetFor(function(gt){ return gt.person === who; });
     totalInc += Math.max(gNet, 0);   // net win → income
     spend    += Math.max(-gNet, 0);  // net loss → variable spend
-    return sc({inc:totalInc, ret:ret, fam:fam, spend:spend, fixed:fixed, annual:annual, variable:spend-fixed-annual});
+    // Refund overflow: spending never goes below zero; refunds beyond what was
+    // spent count as income (variable = spend-fixed-annual absorbs it).
+    var rOver = Math.max(-spend, 0); spend += rOver; totalInc += rOver;
+    return {inc:totalInc, ret:ret, fam:fam, spend:spend, fixed:fixed, annual:annual, variable:spend-fixed-annual, rOver:rOver};
   }
+  if (who !== 'all') return sc(personRaw(who));
 
   // Combined
   var totalSpend = 0, totalFixed = 0, totalAnnual = 0, totalInc2 = 0, totalRet = 0, totalFam = 0;
@@ -1246,6 +1250,9 @@ function compute(who, months){
   var gNetAll = gamblingNetFor(function(){ return true; });
   totalInc2 += Math.max(gNetAll, 0);   // net win → income
   totalSpend += Math.max(-gNetAll, 0); // net loss → variable spend
+  // Refund overflow is per person, so Combined always equals the sum of both people.
+  var rOverAll = personRaw('p1').rOver + personRaw('p2').rOver;
+  totalSpend += rOverAll; totalInc2 += rOverAll;
   return sc({inc:totalInc2, ret:totalRet, fam:totalFam, spend:totalSpend, fixed:totalFixed, annual:totalAnnual, variable:totalSpend-totalFixed-totalAnnual});
 }
 
@@ -1384,8 +1391,8 @@ function spendingHistoryCard(periodMonths) {
     for (var j=0; j<exp.length; j++){ if (exp[j].shared) sharedTxns.push(exp[j]); }
     var shr = sumSplitShares(sharedTxns);
     var p1shared = shr.p1Share, p2shared = shr.p2Share;
-    var p1total = p1solo + p1shared;
-    var p2total = p2solo + p2shared;
+    var p1total = Math.max(p1solo + p1shared, 0); // refunds net in, but never below zero
+    var p2total = Math.max(p2solo + p2shared, 0);
     monthData.push({mo:mo, total:p1total+p2total, p1total:p1total, p2total:p2total});
   }
 
