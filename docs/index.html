@@ -1119,6 +1119,11 @@ function applyIncomeTypeRule(desc) {
   return key ? ((S.incomeTypeRules || {})[key] || null) : null;
 }
 function moTxns(mo) { return S.transactions.filter(t => t.date && t.date.startsWith(mo)); }
+// A credit (negative amount) in Income or Other is income. A credit in any
+// spending category is a refund: it nets against that category's spending.
+const INCOME_CREDIT_CATS = new Set(['income', 'other']);
+const isIncomeCredit = t => t.amount < 0 && INCOME_CREDIT_CATS.has(t.category);
+const isSpend = t => t.amount > 0 || (t.amount < 0 && !INCOME_CREDIT_CATS.has(t.category)); // charges + refunds
 function toggleAvgExclude(mo) {
   const i = S.excludedFromAvg.indexOf(mo);
   if (i >= 0) S.excludedFromAvg.splice(i, 1);
@@ -1469,7 +1474,7 @@ function renderSpendingHistory() {
   // Per-month stats
   const monthData = allMonths.map(mo => {
     const txns = S.transactions.filter(t => t.date && t.date.startsWith(mo) && isVisible(t));
-    const exp = txns.filter(t => t.amount > 0 && !getCat(t.category).ignored && !t.excluded);
+    const exp = txns.filter(t => isSpend(t) && !getCat(t.category).ignored && !t.excluded);
     // Jack solo + Jack's share of shared
     const p1solo = exp.filter(t => t.person==='p1' && !t.shared).reduce((s,t) => s+t.amount, 0);
     const p2solo = exp.filter(t => t.person==='p2' && !t.shared).reduce((s,t) => s+t.amount, 0);
@@ -1509,7 +1514,7 @@ function renderOverview() {
   const txns = S.transactions.filter(t => t.date && rangeMonths.includes(t.date.slice(0,7)));
   // Gambling is netted separately (see gambling-netting block below), so it
   // never contributes individual transactions to expenses, income or categories.
-  const exp = txns.filter(t => t.amount > 0 && t.category !== 'gambling' && !getCat(t.category).ignored && !t.excluded && isVisible(t));
+  const exp = txns.filter(t => isSpend(t) && t.category !== 'gambling' && !getCat(t.category).ignored && !t.excluded && isVisible(t));
   // visExp: transactions the current viewer is allowed to see (already filtered by isVisible)
   const visExp = exp;
   let total = visExp.reduce((s,t) => s+t.amount, 0);
@@ -1523,7 +1528,7 @@ function renderOverview() {
   const sharedP1 = Object.values(sharedP1ByCat).reduce((s,v) => s+v, 0);
   const sharedP2 = Object.values(sharedP2ByCat).reduce((s,v) => s+v, 0);
   // income: visible-only so viewer can't back-calculate hidden spending via net savings
-  const visInc = txns.filter(t => t.amount < 0 && t.category !== 'gambling' && !getCat(t.category).ignored && !t.excluded && isVisible(t));
+  const visInc = txns.filter(t => isIncomeCredit(t) && !getCat(t.category).ignored && !t.excluded && isVisible(t));
   let totalInc = visInc.reduce((s,t) => s + Math.abs(t.amount), 0);
   let p1inc = visInc.filter(t => t.person==='p1').reduce((s,t) => s + Math.abs(t.amount), 0);
   let p2inc = visInc.filter(t => t.person==='p2').reduce((s,t) => s + Math.abs(t.amount), 0);
@@ -1656,7 +1661,7 @@ function renderOverview() {
   }
   // Net per category: use visible transactions only so categories don't leak private amounts
   const byCat = {};
-  for (const t of txns.filter(t => t.category !== 'gambling' && !getCat(t.category).ignored && !t.excluded && isVisible(t))) byCat[t.category] = (byCat[t.category]||0)+t.amount;
+  for (const t of txns.filter(t => isSpend(t) && t.category !== 'gambling' && !getCat(t.category).ignored && !t.excluded && isVisible(t))) byCat[t.category] = (byCat[t.category]||0)+t.amount;
   const catArr = Object.entries(byCat).filter(([,v])=>v>0).sort((a,b) => b[1]-a[1]);
   const mx = catArr[0]?.[1]||1;
   const noExpMsg = isMulti ? 'No expenses in this range' : 'No expenses this month';
@@ -1732,7 +1737,7 @@ function renderOverview() {
   const avgByCat = {};
   if (pastMonths.length) {
     for (const mo of pastMonths) {
-      const moExp = S.transactions.filter(t => t.date.startsWith(mo) && t.category !== 'gambling' && !getCat(t.category).ignored && !t.excluded && isVisible(t));
+      const moExp = S.transactions.filter(t => t.date.startsWith(mo) && isSpend(t) && t.category !== 'gambling' && !getCat(t.category).ignored && !t.excluded && isVisible(t));
       for (const t of moExp) avgByCat[t.category] = (avgByCat[t.category]||0) + t.amount;
     }
     for (const k of Object.keys(avgByCat)) avgByCat[k] /= pastMonths.length;
@@ -1751,7 +1756,7 @@ function renderOverview() {
   // Top merchants — only include transactions the current viewer can see
   const merchantMap = {};
   for (const t of exp) { const key = t.description.trim().toLowerCase(); if (!merchantMap[key]) merchantMap[key]={label:t.description,amount:0,count:0}; merchantMap[key].amount+=t.amount; merchantMap[key].count++; }
-  const topMerchants = Object.values(merchantMap).sort((a,b) => b.amount-a.amount).slice(0,10);
+  const topMerchants = Object.values(merchantMap).filter(m => m.amount > 0).sort((a,b) => b.amount-a.amount).slice(0,10); // refunds net in; fully-refunded merchants drop out
   const merchantRows = topMerchants.map((m,i) => `<div class="merchant-row"><div class="merchant-rank">#${i+1}</div><div class="merchant-name" title="${esc(m.label)}">${esc(m.label.length>36?m.label.slice(0,36)+'…':m.label)}</div><div class="merchant-meta">${m.count} txn${m.count!==1?'s':''}</div><div class="merchant-amt">${fc(m.amount)}</div></div>`).join('');
   const merchantCircleRows = topMerchants.slice(0,8).map((m,i) => { const n = Math.min(topMerchants.length,8); const op = (1 - i*0.08).toFixed(2); const last = i < n-1; return `<div style="display:flex;align-items:center;gap:9px;padding:5px 0;${last?'border-bottom:1px solid rgba(0,0,0,0.04);':''}"><div style="width:25px;height:25px;border-radius:50%;background:var(--primary);opacity:${op};color:#fff;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:900;flex-shrink:0;">${i+1}</div><div style="flex:1;min-width:0;"><div style="font-size:12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(m.label)}</div><div style="font-size:9px;color:var(--text-2);font-weight:600;">${m.count} transaction${m.count!==1?'s':''}</div></div><div style="font-size:14px;font-weight:900;letter-spacing:-0.03em;">${fc0(m.amount)}</div></div>`; }).join('');
   // Recurring income management section
@@ -2183,8 +2188,8 @@ function renderTxns() {
 
   // ── Month summary: income, spending, net ──────────────────
   const allMoTxns = moTxns(S.currentMonth).filter(t => isVisible(t) && !t.excluded && !getCat(t.category).ignored);
-  const moIncome = allMoTxns.filter(t => t.amount < 0).reduce((s,t) => s + Math.abs(t.amount), 0);
-  const moSpend = allMoTxns.filter(t => t.amount > 0).reduce((s,t) => s + t.amount, 0);
+  const moIncome = allMoTxns.filter(isIncomeCredit).reduce((s,t) => s + Math.abs(t.amount), 0);
+  const moSpend = allMoTxns.filter(isSpend).reduce((s,t) => s + t.amount, 0);
   const moNet = moIncome - moSpend;
   const summaryBar = `<div style="display:flex;gap:16px;align-items:center;padding:12px 16px;background:var(--surface);border:1px solid var(--surface-border);border-radius:var(--radius);margin-bottom:12px;flex-wrap:wrap">
     <div style="display:flex;align-items:baseline;gap:6px"><span style="font-size:.75rem;font-weight:600;color:var(--text-3);text-transform:uppercase;letter-spacing:.04em">Income</span><span style="font-size:1.1rem;font-weight:800;color:var(--green)">${fc(moIncome)}</span></div>
@@ -2358,7 +2363,7 @@ ${privacyBanner}${summaryBar}<div class="filters-bar">
 function getCatSplitAmts(catId, total) {
   const s = S.catSplits[catId] || {};
   const mode = s.mode || 'pct';
-  if (mode === 'dollar') {
+  if (mode === 'dollar' && total > 0) {
     const p1 = Math.min(Math.max(s.p1Amt || 0, 0), total);
     const p1Pct = total > 0 ? Math.round(p1 / total * 100) : 50;
     return { p1Share: p1, p2Share: total - p1, p1Pct };
@@ -2432,13 +2437,13 @@ const moCatKey = t => t.date.slice(0,7) + '|' + t.category;
 // Freeze legacy settled transactions (settled before snapshots existed) at the
 // category's current effective split so future split edits never move them.
 function migrateSettledSplits() {
-  const legacy = S.transactions.filter(t => t.shared && t.settled && t.amount > 0 && t.settledSplit == null);
+  const legacy = S.transactions.filter(t => t.shared && t.settled && isSpend(t) && t.settledSplit == null);
   const frac = settleFracByMoCat(legacy);
   legacy.forEach(t => { t.settledSplit = frac[moCatKey(t)]; });
   return legacy.length;
 }
 function calcSplit() {
-  const active = S.transactions.filter(t => t.shared && !t.settled && t.amount>0 && !getCat(t.category).ignored && !t.excluded);
+  const active = S.transactions.filter(t => t.shared && !t.settled && isSpend(t) && !getCat(t.category).ignored && !t.excluded);
   // Net = what p1 actually paid minus p1's fair share. Shares are aggregated
   // PER MONTH per category (same as splitSharedByCat) so fixed-dollar splits
   // apply once per month, not once across a multi-month range. Percentage
@@ -2551,7 +2556,7 @@ function renderSplit() {
     : `<div class="card"><div class="empty-state"><div class="empty-icon">🤝</div><p>No shared expenses yet</p><p style="margin-top:5px">Mark transactions as Shared in the Transactions tab</p></div></div>`;
 
   // Settled history
-  const settled = S.transactions.filter(t=>t.shared&&t.settled&&t.amount>0&&!getCat(t.category).ignored).sort((a,b)=>b.date.localeCompare(a.date));
+  const settled = S.transactions.filter(t=>t.shared&&t.settled&&isSpend(t)&&!getCat(t.category).ignored).sort((a,b)=>b.date.localeCompare(a.date));
   const srow = t=>{ const c=getCat(t.category); const pc=t.person==='p1'?'var(--p1)':'var(--p2)'; const payer=t.person==='p1'?pn1:pn2; return `<tr><td style="color:var(--text-3);font-size:.82rem">${fmtDate(t.date)}</td><td title="${esc(t.description)}">${esc(t.description.slice(0,42))}${t.description.length>42?'…':''}</td><td><span class="badge" style="background:${c.color}20;color:${c.color}">${c.emoji} ${c.label}</span></td><td><span style="color:${pc};font-weight:600">${esc(payer)} paid</span></td><td style="text-align:right;font-weight:600">${fc(t.amount)}</td><td style="text-align:right"><button class="btn-sm" onclick="unsettle('${t.id}')">↩ Unsettle</button></td></tr>`; };
   // ── Mobile: card-based settled history ───────────────────
   let settledSection = '';
@@ -3046,7 +3051,7 @@ function confirmSettle() {
   const today = new Date().toISOString().slice(0,10);
   // Snapshot the effective split per category, then freeze it onto each
   // transaction so later split changes never touch what's already settled.
-  const batch = S.transactions.filter(t => t.shared && !t.settled && t.amount>0 && !getCat(t.category).ignored && !t.excluded);
+  const batch = S.transactions.filter(t => t.shared && !t.settled && isSpend(t) && !getCat(t.category).ignored && !t.excluded);
   const frac = settleFracByMoCat(batch);
   batch.forEach(t => {
     t.settled = true;
@@ -3059,7 +3064,7 @@ function settleCategory(catId) {
   // Settle every unsettled shared expense in one category, freezing that
   // category's current split onto each transaction at settle time.
   const today = new Date().toISOString().slice(0,10);
-  const batch = S.transactions.filter(t => t.category===catId && t.shared && !t.settled && t.amount>0 && !getCat(t.category).ignored && !t.excluded);
+  const batch = S.transactions.filter(t => t.category===catId && t.shared && !t.settled && isSpend(t) && !getCat(t.category).ignored && !t.excluded);
   if (!batch.length) return;
   const frac = settleFracByMoCat(batch);
   batch.forEach(t => { t.settled=true; t.settledDate=today; t.settledSplit=frac[moCatKey(t)]; });
@@ -3073,7 +3078,7 @@ function settleOne(id) {
     // Compute BEFORE marking settled so t is still in the unsettled total.
     const mo = t.date.slice(0,7);
     const moTotal = S.transactions
-      .filter(x => x.category===t.category && x.shared && x.amount>0 && !x.settled
+      .filter(x => x.category===t.category && x.shared && isSpend(x) && !x.settled
                    && !getCat(x.category).ignored && !x.excluded && x.date.slice(0,7)===mo)
       .reduce((s,x)=>s+x.amount, 0);
     t.settled=true;

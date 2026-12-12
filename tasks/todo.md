@@ -32,41 +32,61 @@ everywhere, instead of repeating `amount < 0` checks.
 ## Tasks
 
 ### Web: `docs/index.html`
-- [ ] Add `isRefund(t)` / `isIncomeCredit(t)` helpers next to `moTxns`
-- [ ] Overview totals (`renderOverview`, ~1512/1526): spending = charges + refunds (netted);
+- [x] Add `isRefund(t)` / `isIncomeCredit(t)` helpers next to `moTxns`
+- [x] Overview totals (`renderOverview`, ~1512/1526): spending = charges + refunds (netted);
       income = income credits only. Solo and shared per-person totals net automatically
-- [ ] Spending history (`renderSpendingHistory`, ~1472): include refunds in `exp`
-- [ ] Month summary bar (~2186/2187): same split of income vs. spending
-- [ ] Category bars (~1659) and averages (~1735): no logic change, but exclude
+- [x] Spending history (`renderSpendingHistory`, ~1472): include refunds in `exp`
+- [x] Month summary bar (~2186/2187): same split of income vs. spending
+- [x] Category bars (~1659) and averages (~1735): no logic change, but exclude
       income credits explicitly (today they're filtered only by accident)
-- [ ] Shared refunds: include in `calcSplit` (~2441) and the settle-batch functions
+- [x] Shared refunds: include in `calcSplit` (~2441) and the settle-batch functions
       (~3049, ~3062, ~3076) so a refunded shared charge lowers what's owed and gets
       marked settled with its batch
-- [ ] Settled history list (~2554): include refunds
+- [x] Settled history list (~2554): include refunds
 
 ### Mobile: `docs/mobile.html`
-- [ ] Add the same helpers
-- [ ] Totals (~1168/1169): `exp` includes refunds; `inc` = Income + Other credits
-- [ ] Category/budget totals (~1300, ~1370): include refunds
-- [ ] Shared split display on rows (~1705): show split for shared refunds too
+- [x] Add the same helpers
+- [x] Totals (~1168/1169): `exp` includes refunds; `inc` = Income + Other credits
+- [x] Category/budget totals (~1300, ~1370): include refunds
+- [ ] ~~Shared split display on rows (~1705)~~ skipped: `fc0` drops the sign, so a refund's
+      split would read like a cost. Row display left unchanged on both pages
 
 ### Verification
-- [ ] Load both pages in Playwright with a mocked `budget.json` holding the Nov 2026 CSV
+- [x] Load both pages in Playwright with a mocked `budget.json` holding the Nov 2026 CSV
       rows (GitHub API mocked with `page.route`), before and after the change
-- [ ] Expected after: Entertainment and total spending each **$70.07 lower**
+- [x] Expected after: Entertainment and total spending each **$70.07 lower**
       (AMC refunds $40.00 + $20.49 + $9.58); income = **$190.34** (interest only),
       down from $260.41 on web
-- [ ] 11/14 AMC $40 charge + $40 refund nets to $0 in Entertainment
-- [ ] Web and mobile show the same totals for the same month
-- [ ] Shared refund case: a $100 shared charge + $20 shared refund at 50/50 → $40 owed,
+- [x] 11/14 AMC $40 charge + $40 refund nets to $0 in Entertainment
+- [x] Web and mobile show the same totals for the same month
+- [x] Shared refund case: a $100 shared charge + $20 shared refund at 50/50 → $40 owed,
       not $50; check a fixed-dollar-split category doesn't misbehave
-- [ ] Refund in a month with no matching charge: total nets correctly; category bar
-      hidden when that category's net is negative (existing behavior at :1660)
+- [ ] Refund in a month with no matching charge: math nets correctly and the category bar is
+      hidden, **but** if a person's whole-month spending goes negative, web's `fc` drops
+      the sign (shows $20 instead of −$20). Open, see Review
 
-## Open questions
-1. Should "Other" credits stay income (recommended, no historical shift), or should
-   only the Income category count as income?
-2. Should shared refunds reduce what the other person owes? (recommended: yes)
+## Decisions (user approved recommendations)
+1. "Other" credits stay income.
+2. Shared refunds reduce what the other person owes.
 
 ## Review
-_(filled in after implementation)_
+Harness: Playwright loads both pages against a mocked GitHub API (Nov CSV via the app's
+own parser + Oct shared case + Dec refund-only case), before vs. after. No GitHub writes,
+no page errors.
+
+| Check | Before | After |
+|---|---|---|
+| Nov income (web) | $260.41 | **$190.34** |
+| Nov income (mobile) | $0 | **$190.34** |
+| Nov spending (web + mobile) | $11,743.50 | **$11,673.43** (−$70.07) |
+| Oct shared $100 − $20 refund, 50/50 owed | $50 | **$40** |
+| Fixed-dollar ($30 p1) $100 − $20 | n/a | p1 $30 / p2 $50 ✓ |
+| Fixed-dollar refund-only month | n/a | 50/50 ✓ |
+| "Other" category bar, Nov | $2,848 (interest wrongly subtracted) | $3,039 |
+
+Extra fixes found during verification:
+- Top Merchants listed refunds as merchants; now only merchants with net spending > 0.
+- `getCatSplitAmts` dollar mode gave p1 the whole credit on a negative month total; now
+  falls back to 50/50 (matches `settleFracByMoCat`).
+
+Open: a person-month whose refunds exceed all their charges shows unsigned spending.
